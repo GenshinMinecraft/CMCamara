@@ -1,6 +1,6 @@
 [package]
 name = "cmcamara"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "Local Rust relay and management server for YDKJ/CM cameras"
 

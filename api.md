@@ -300,7 +300,7 @@
 
 ```json
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "accounts": 1,
   "enabledAccounts": 1,
   "devices": 2,
@@ -421,7 +421,7 @@ Set-Cookie: cmcamara_session=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age
 ```json
 {
   "data": {
-    "version": "0.2.1",
+    "version": "0.2.2",
     "accounts": 1,
     "enabledAccounts": 1,
     "devices": 1,

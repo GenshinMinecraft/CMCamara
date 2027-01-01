@@ -1748,7 +1748,8 @@ async fn console_and_player_pages_are_served() {
     let player_csp = player.headers()[header::CONTENT_SECURITY_POLICY]
         .to_str()
         .unwrap();
-    assert!(player_csp.contains("frame-ancestors http://127.0.0.1:*"));
+    assert!(player_csp.contains("frame-ancestors 'self' http://127.0.0.1:*"));
+    assert!(player_csp.contains("connect-src 'self' http://127.0.0.1:*"));
     assert!(!player_csp.contains("frame-ancestors 'none'"));
     let player_text = player.text().await.unwrap();
     assert!(player_text.contains("/vendor/mpegts.min.js"));

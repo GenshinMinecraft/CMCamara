@@ -210,7 +210,7 @@ async fn guard_and_security_headers(
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
-                "default-src 'self' http://127.0.0.1:* http://localhost:*; script-src 'self' http://127.0.0.1:* http://localhost:*; style-src 'self' http://127.0.0.1:* http://localhost:*; img-src 'self' data: blob:; media-src * blob:; connect-src http://127.0.0.1:* http://localhost:* blob:; worker-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors http://127.0.0.1:* http://localhost:*",
+                "default-src 'self' http://127.0.0.1:* http://localhost:*; script-src 'self' http://127.0.0.1:* http://localhost:*; style-src 'self' http://127.0.0.1:* http://localhost:*; img-src 'self' data: blob:; media-src * blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* blob:; worker-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:*",
             ),
         );
         return Ok(response);
