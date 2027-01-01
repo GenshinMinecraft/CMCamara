@@ -1,0 +1,90 @@
+version = 1
+
+# 以下均为默认值；[server] 整段省略时会自动使用这些值。
+[server]
+# 默认只监听本机回环地址。非回环地址必须同时设置 allow_remote = true。
+bind = "127.0.0.1:18082"
+allow_remote = false
+
+# 登录保存时间，单位分钟
+session_ttl_minutes = 720
+
+# true 时给会话 Cookie 加 Secure 属性。仅在通过 HTTPS 访问控制台时启用；
+# 直接访问 http://127.0.0.1:18082 时请保持 false，否则浏览器不会回传会话 Cookie。
+secure_cookies = false
+
+# 以下均为默认值
+[upstream]
+web_base = "https://video.komect.com"
+referer = "https://video.komect.com/"
+user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+
+# 单次上游 HTTP 请求超时，单位秒。
+request_timeout_seconds = 15
+
+# 直播地址保活周期，单位秒。
+keepalive_interval_seconds = 30
+
+# 新客户端等待 PAT/PMT 与关键帧的超时，单位秒。
+keyframe_timeout_seconds = 9
+
+# 最后一条代理流断开后，上游直播连接的空闲停止时间，单位秒。
+idle_timeout_seconds = 15
+
+# 内置 RTMP/RTSP 转码网关。整段省略时也会使用以下默认值。
+# 修改监听地址、端口或 ffmpeg 路径后需重启服务。
+[gateway]
+# 是否启用内置转码网关。
+enabled = true
+
+# 网关监听地址（仅 IP，不含端口）；默认只监听本机回环地址。
+bind = "127.0.0.1"
+rtmp_port = 1935
+rtsp_port = 8554
+
+# 分享给播放器的 URL 中使用的主机名或 IP；跨机器播放时改为客户端可访问的地址。
+advertise_host = "127.0.0.1"
+
+# FFmpeg 可执行文件名称，从 PATH 找
+ffmpeg = "ffmpeg"
+# 最大同时转码流数
+max_streams = 4
+
+# 取决于你的摄像头，高了没用
+max_width = 2560
+
+# 取决于你的摄像头的最高帧率，高了没用
+fps = 25
+
+# H.264 视频码率（kbps）与编码预设；音频固定转码为 AAC-LC 48 kHz 双声道 128 kbps（源流无音轨时不输出音频）。
+video_bitrate_kbps = 1500
+preset = "veryfast"
+
+[auth]
+# 网页登录密码。允许简单密码，但请使用足够长的随机值。
+password = "CHANGE_ME_STABLE_PASSWORD"
+# 管理 API、网关管理接口和云台 API 的 Bearer Token。
+admin_token = "CHANGE_ME_ADMIN_TOKEN"
+# VLC/PotPlayer 等外部播放器打开 HTTP/RTMP/RTSP 直播地址使用的只读媒体 Token。
+media_token = "CHANGE_ME_MEDIA_TOKEN"
+
+# 可添加任意多个账号；网页也可以直接增删改。
+[[accounts]]
+id = "home"
+label = "家里"
+phone = "13800138000"
+device_id = "PASTE_SESSIONSTORAGE_DEVICE_ID"
+token = "PASTE_SESSIONSTORAGE_TOKEN"
+cookie = ""
+enabled = true
+
+# # 其他账号
+# [[accounts]]
+# id = "office"
+# label = "办公室"
+# phone = "13900139000"
+# device_id = "PASTE_SESSIONSTORAGE_DEVICE_ID"
+# token = "PASTE_SESSIONSTORAGE_TOKEN"
+# cookie = ""
+# enabled = true
+

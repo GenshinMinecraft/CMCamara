@@ -1,0 +1,7 @@
+/target/
+/config.toml
+/config.*.toml
+!/config.example.toml
+*.log
+*.tmp
+.env
