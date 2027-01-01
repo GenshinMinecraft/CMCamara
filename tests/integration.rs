@@ -409,7 +409,7 @@ fn test_config(mock_base: &str) -> Config {
     Config {
         version: 1,
         server: ServerConfig {
-            bind: "127.0.0.1:18082".to_owned(),
+            bind: "127.0.0.1:9092".to_owned(),
             allow_remote: false,
             session_ttl_minutes: 60,
             secure_cookies: false,
@@ -1391,10 +1391,6 @@ async fn gateway_serves_authenticated_rtmp_and_rtsp_from_real_ffmpeg() {
         rtsp_port,
         ffmpeg: "ffmpeg".to_owned(),
         max_streams: 1,
-        max_width: 160,
-        fps: 10,
-        video_bitrate_kbps: 300,
-        preset: "ultrafast".to_owned(),
     };
     let config_path = directory.path().join("config.toml");
     tokio::fs::write(&config_path, toml::to_string_pretty(&config).unwrap())
@@ -1541,6 +1537,29 @@ async fn gateway_serves_authenticated_rtmp_and_rtsp_from_real_ffmpeg() {
     assert!(!cameras_text.contains("rtmp://"));
     assert!(!cameras_text.contains("rtsp://"));
 
+    let (status, _, stream_share_json) = response_json(
+        client
+            .post(format!("{app_base}/api/cameras/home/1001/stream/share"))
+            .bearer_auth("admin-token-123")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        stream_share_json["tsUrl"],
+        "/stream/home/1001.ts?token=media-token-123"
+    );
+    let unauthorized_share = client
+        .post(format!("{app_base}/api/cameras/home/1001/stream/share"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized_share.status(), StatusCode::UNAUTHORIZED);
+
     assert_ffmpeg_decodes(&rtmp_url, false).await;
     assert_ffmpeg_decodes(&rtsp_url, true).await;
     assert_ffmpeg_rejects(&rtmp_url.replace("media-token-123", "wrong-token"), false).await;
@@ -1619,5 +1638,165 @@ async fn gateway_serves_authenticated_rtmp_and_rtsp_from_real_ffmpeg() {
     app_task.abort();
     mock_task.abort();
     let _ = app_task.await;
+    let _ = mock_task.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn console_and_player_pages_are_served() {
+    let (mock_base, _calls, mock_task) = spawn_mock().await;
+    let directory = tempdir().unwrap();
+    let config_path = directory.path().join("config.toml");
+    tokio::fs::write(
+        &config_path,
+        toml::to_string_pretty(&test_config(&mock_base)).unwrap(),
+    )
+    .await
+    .unwrap();
+    let store = ConfigStore::load(&config_path).await.unwrap();
+    let state = AppState::new(store).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let app_base = format!("http://{}", listener.local_addr().unwrap());
+    let app_task = {
+        let router = web::router(state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        })
+    };
+    let client = reqwest::Client::new();
+
+    let index = client.get(format!("{app_base}/")).send().await.unwrap();
+    assert_eq!(index.status(), StatusCode::OK);
+    let index_headers = index.headers().clone();
+    let index_text = index.text().await.unwrap();
+    assert!(
+        index_text.contains("nsh-app"),
+        "index should be the NSH console shell"
+    );
+    assert!(
+        index_headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+
+    // The wasm bundle and hashed chunks are served from the embedded package.
+    let wasm_path = index_text
+        .split("\"wasm\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        wasm_path.ends_with(".wasm"),
+        "index should name the wasm engine"
+    );
+    let wasm = client
+        .get(format!("{app_base}/{wasm_path}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wasm.status(), StatusCode::OK);
+    assert_eq!(
+        wasm.headers()["content-type"],
+        header::HeaderValue::from_static("application/wasm")
+    );
+
+    // Nested package chunks (browser.<hash>/runtime.js, facades/*.js) are
+    // embedded as well: the browser runtime imports them dynamically.
+    let console_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static/console");
+    let mut nested_chunk = None;
+    if let Ok(entries) = std::fs::read_dir(&console_dir) {
+        for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
+            let chunk = entry.path().join("runtime.js");
+            if chunk.is_file() {
+                let relative = chunk
+                    .strip_prefix(&console_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                nested_chunk = Some(relative);
+                break;
+            }
+        }
+    }
+    if let Some(chunk) = nested_chunk {
+        let runtime = client
+            .get(format!("{app_base}/{chunk}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime.status(),
+            StatusCode::OK,
+            "nested chunk {chunk} should be served"
+        );
+    }
+
+    let player = client
+        .get(format!("{app_base}/player"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(player.status(), StatusCode::OK);
+    assert_ne!(
+        player
+            .headers()
+            .get(header::X_FRAME_OPTIONS)
+            .map(|value| value.to_str().unwrap()),
+        Some("DENY")
+    );
+    let player_csp = player.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(player_csp.contains("frame-ancestors http://127.0.0.1:*"));
+    assert!(!player_csp.contains("frame-ancestors 'none'"));
+    let player_text = player.text().await.unwrap();
+    assert!(player_text.contains("/vendor/mpegts.min.js"));
+    assert!(player_text.contains("/player.js"));
+
+    let preflight = client
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("{app_base}/stream/home/1001.ts"),
+        )
+        .header(header::ORIGIN, "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        preflight.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        header::HeaderValue::from_static("*")
+    );
+    assert_eq!(
+        preflight.headers()["cross-origin-resource-policy"],
+        header::HeaderValue::from_static("cross-origin")
+    );
+
+    let player_js = client
+        .get(format!("{app_base}/player.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(player_js.status(), StatusCode::OK);
+    assert!(
+        player_js
+            .text()
+            .await
+            .unwrap()
+            .contains("window.parent.postMessage")
+    );
+
+    let missing = client
+        .get(format!("{app_base}/no-such-asset.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    state.shutdown().await;
+    app_task.abort();
+    let _ = app_task.await;
+    mock_task.abort();
     let _ = mock_task.await;
 }

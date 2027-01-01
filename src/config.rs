@@ -11,7 +11,7 @@ use url::Url;
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
-pub const DEFAULT_BIND: &str = "127.0.0.1:18082";
+pub const DEFAULT_BIND: &str = "127.0.0.1:9092";
 pub const DEFAULT_WEB_BASE: &str = "https://video.komect.com";
 pub const DEFAULT_REFERER: &str = "https://video.komect.com/";
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
@@ -85,22 +85,6 @@ fn default_gateway_ffmpeg() -> String {
 
 fn default_gateway_max_streams() -> usize {
     4
-}
-
-fn default_gateway_max_width() -> u32 {
-    1920
-}
-
-fn default_gateway_fps() -> u32 {
-    25
-}
-
-fn default_gateway_bitrate() -> u32 {
-    2_500
-}
-
-fn default_gateway_preset() -> String {
-    "veryfast".to_owned()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -183,10 +167,6 @@ pub struct GatewayConfig {
     pub rtsp_port: u16,
     pub ffmpeg: String,
     pub max_streams: usize,
-    pub max_width: u32,
-    pub fps: u32,
-    pub video_bitrate_kbps: u32,
-    pub preset: String,
 }
 
 impl Default for GatewayConfig {
@@ -199,10 +179,6 @@ impl Default for GatewayConfig {
             rtsp_port: default_gateway_rtsp_port(),
             ffmpeg: default_gateway_ffmpeg(),
             max_streams: default_gateway_max_streams(),
-            max_width: default_gateway_max_width(),
-            fps: default_gateway_fps(),
-            video_bitrate_kbps: default_gateway_bitrate(),
-            preset: default_gateway_preset(),
         }
     }
 }
@@ -464,38 +440,6 @@ impl Config {
         if !(1..=32).contains(&configured.max_streams) {
             return Err(ConfigError::Validation(
                 "gateway.max_streams 必须在 1..=32 之间".to_owned(),
-            ));
-        }
-        if !(160..=3_840).contains(&configured.max_width) {
-            return Err(ConfigError::Validation(
-                "gateway.max_width 必须在 160..=3840 之间".to_owned(),
-            ));
-        }
-        if !(1..=60).contains(&configured.fps) {
-            return Err(ConfigError::Validation(
-                "gateway.fps 必须在 1..=60 之间".to_owned(),
-            ));
-        }
-        if !(100..=20_000).contains(&configured.video_bitrate_kbps) {
-            return Err(ConfigError::Validation(
-                "gateway.video_bitrate_kbps 必须在 100..=20000 之间".to_owned(),
-            ));
-        }
-        if !matches!(
-            configured.preset.as_str(),
-            "ultrafast"
-                | "superfast"
-                | "veryfast"
-                | "faster"
-                | "fast"
-                | "medium"
-                | "slow"
-                | "slower"
-                | "veryslow"
-                | "placebo"
-        ) {
-            return Err(ConfigError::Validation(
-                "gateway.preset 不是有效的 x264 预设".to_owned(),
             ));
         }
         if configured.enabled
@@ -868,7 +812,7 @@ mod tests {
     fn validates_multiple_accounts_and_overrides() {
         let config = sample_config();
         let bind = config.validate().unwrap();
-        assert_eq!(bind.port(), 18082);
+        assert_eq!(bind.port(), 9092);
         assert_eq!(config.accounts.len(), 2);
         assert_eq!(config.cameras.len(), 1);
     }
@@ -910,10 +854,6 @@ token = "token-home"
         assert_eq!(config.gateway.rtsp_port, 8554);
         assert_eq!(config.gateway.ffmpeg, "ffmpeg");
         assert_eq!(config.gateway.max_streams, 4);
-        assert_eq!(config.gateway.max_width, 1920);
-        assert_eq!(config.gateway.fps, 25);
-        assert_eq!(config.gateway.video_bitrate_kbps, 2_500);
-        assert_eq!(config.gateway.preset, "veryfast");
         assert!(config.accounts[0].enabled);
         assert!(config.accounts[0].cookie.is_empty());
         assert!(config.cameras.is_empty());
@@ -937,25 +877,13 @@ token = "token-home"
         config.gateway.rtsp_port = config.gateway.rtmp_port;
         assert!(config.validate().is_err());
         config.gateway.rtsp_port = 8554;
-        config.gateway.rtmp_port = 18082;
+        config.gateway.rtmp_port = 9092;
         assert!(config.validate().is_err());
         config.gateway.rtmp_port = 1935;
 
         config.gateway.max_streams = 0;
         assert!(config.validate().is_err());
         config.gateway.max_streams = 4;
-        config.gateway.max_width = 80;
-        assert!(config.validate().is_err());
-        config.gateway.max_width = 1920;
-        config.gateway.fps = 61;
-        assert!(config.validate().is_err());
-        config.gateway.fps = 25;
-        config.gateway.video_bitrate_kbps = 50;
-        assert!(config.validate().is_err());
-        config.gateway.video_bitrate_kbps = 2_500;
-        config.gateway.preset = "invalid".to_owned();
-        assert!(config.validate().is_err());
-        config.gateway.preset = "veryfast".to_owned();
         config.gateway.advertise_host = "0.0.0.0".to_owned();
         assert!(config.validate().is_err());
         config.gateway.advertise_host = "127.0.0.1".to_owned();
@@ -1012,7 +940,7 @@ token = "token-home"
     #[test]
     fn rejects_exposed_non_loopback_bind() {
         let mut config = sample_config();
-        config.server.bind = "0.0.0.0:18082".to_owned();
+        config.server.bind = "0.0.0.0:9092".to_owned();
         assert!(config.validate().is_err());
         config.server.allow_remote = true;
         assert!(config.validate().is_ok());

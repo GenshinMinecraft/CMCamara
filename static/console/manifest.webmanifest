@@ -1,0 +1,11 @@
+{
+  "id": "com.cmcamara.console",
+  "name": "CMCamara",
+  "short_name": "CMCamara",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": []
+}

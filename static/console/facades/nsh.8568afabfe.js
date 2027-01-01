@@ -1,0 +1,12 @@
+const host=globalThis.__nsh_browser_realm.modules;
+let e0=host.get("nsh")["Clipboard"];export{e0 as "Clipboard"};
+let e1=host.get("nsh")["cleanup"];export{e1 as "cleanup"};
+let e2=host.get("nsh")["colorScheme"];export{e2 as "colorScheme"};
+let e3=host.get("nsh")["computed"];export{e3 as "computed"};
+let e4=host.get("nsh")["effect"];export{e4 as "effect"};
+let e5=host.get("nsh")["mount"];export{e5 as "mount"};
+let e6=host.get("nsh")["platform"];export{e6 as "platform"};
+let e7=host.get("nsh")["setColorScheme"];export{e7 as "setColorScheme"};
+let e8=host.get("nsh")["signal"];export{e8 as "signal"};
+let e9=host.get("nsh")["token"];export{e9 as "token"};
+globalThis.__nsh_browser_realm.watch(()=>{e0=host.get("nsh")["Clipboard"];e1=host.get("nsh")["cleanup"];e2=host.get("nsh")["colorScheme"];e3=host.get("nsh")["computed"];e4=host.get("nsh")["effect"];e5=host.get("nsh")["mount"];e6=host.get("nsh")["platform"];e7=host.get("nsh")["setColorScheme"];e8=host.get("nsh")["signal"];e9=host.get("nsh")["token"];});

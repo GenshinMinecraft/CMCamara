@@ -1,0 +1,152 @@
+name: release
+
+# 简化自 NodeGet 的 release 流程：不跑测试/检查，只做跨平台构建与 GitHub Release。
+# - 推送 v* tag：自动构建并发布 Release
+# - 手动触发：读取 Cargo.toml 的 package.version 生成 tag，publish_release 为 true 时发布
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Create/update the GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_name || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+      tag: ${{ steps.release.outputs.tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Resolve release mode
+        id: release
+        shell: bash
+        run: |
+          publish="false"
+          tag=""
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            publish="true"
+            tag="${GITHUB_REF_NAME}"
+          else
+            publish="${{ inputs.publish_release }}"
+            version=$(awk '/^\[package\]/{found=1; next} found && /^version/{sub(/^version[[:space:]]*=[[:space:]]*"/, ""); sub(/".*/, ""); print; exit}' Cargo.toml)
+            tag="v${version}"
+          fi
+          if [[ "${publish}" == "true" ]]; then
+            if [[ ! "${tag}" =~ ^v[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?$ ]]; then
+              echo "release tag must look like v0.2.1 when publishing, got: ${tag}" >&2
+              exit 1
+            fi
+          fi
+          prerelease="false"
+          if [[ "${tag}" =~ ^v[0-9.]+- ]]; then
+            prerelease="true"
+          fi
+          echo "publish=${publish}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${prerelease}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ matrix.asset }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset: cmcamara-linux-amd64
+            target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - asset: cmcamara-linux-arm64
+            target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - asset: cmcamara-macos-arm64
+            target: aarch64-apple-darwin
+            os: macos-latest
+          - asset: cmcamara-windows-amd64
+            target: x86_64-pc-windows-msvc
+            os: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+      - name: Build binary
+        run: cargo build --locked --profile minimal --target ${{ matrix.target }}
+      - name: Package (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -czf "dist/${{ matrix.asset }}.tar.gz" -C "target/${{ matrix.target }}/minimal" cmcamara
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/minimal/cmcamara.exe" -DestinationPath "dist/${{ matrix.asset }}.zip"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}.*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - prepare
+      - build
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: cmcamara-*
+          path: dist
+          merge-multiple: true
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: CMCamara ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.prerelease != 'true' }}
+          generate_release_notes: true
+          files: dist/*

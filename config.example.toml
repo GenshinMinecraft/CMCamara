@@ -3,14 +3,14 @@ version = 1
 # 以下均为默认值；[server] 整段省略时会自动使用这些值。
 [server]
 # 默认只监听本机回环地址。非回环地址必须同时设置 allow_remote = true。
-bind = "127.0.0.1:18082"
+bind = "127.0.0.1:9092"
 allow_remote = false
 
 # 登录保存时间，单位分钟
 session_ttl_minutes = 720
 
 # true 时给会话 Cookie 加 Secure 属性。仅在通过 HTTPS 访问控制台时启用；
-# 直接访问 http://127.0.0.1:18082 时请保持 false，否则浏览器不会回传会话 Cookie。
+# 直接访问 http://127.0.0.1:9092 时请保持 false，否则浏览器不会回传会话 Cookie。
 secure_cookies = false
 
 # 以下均为默认值
@@ -47,18 +47,11 @@ advertise_host = "127.0.0.1"
 
 # FFmpeg 可执行文件名称，从 PATH 找
 ffmpeg = "ffmpeg"
-# 最大同时转码流数
+# 最大同时输出的网关流数
 max_streams = 4
 
-# 取决于你的摄像头，高了没用
-max_width = 2560
-
-# 取决于你的摄像头的最高帧率，高了没用
-fps = 25
-
-# H.264 视频码率（kbps）与编码预设；音频固定转码为 AAC-LC 48 kHz 双声道 128 kbps（源流无音轨时不输出音频）。
-video_bitrate_kbps = 1500
-preset = "veryfast"
+# 网关默认直接复制源流（-c copy），不重新编码，输出码率与源流一致。
+# 仅当源流编码不兼容 FLV/RTMP 时才自动兜底（先尝试只把音频转为 AAC，再尝试 H.264 转码）。
 
 [auth]
 # 网页登录密码。允许简单密码，但请使用足够长的随机值。

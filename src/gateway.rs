@@ -29,7 +29,7 @@ const STDERR_LIMIT: usize = 8 * 1024;
 const AUDIO_TRACK_ID: u8 = 1;
 const AUDIO_SAMPLE_RATE: u32 = 48_000;
 const AUDIO_CHANNELS: u8 = 2;
-const AUDIO_BITRATE: &str = "128k";
+const AUDIO_BITRATE: &str = "64k";
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum GatewayError {
@@ -711,104 +711,103 @@ async fn stop_entry(entry: &Arc<StreamEntry>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_stream(
-    entry: Arc<StreamEntry>,
-    hub: Arc<RelayHub>,
-    config: GatewayConfig,
-    publish_url: String,
-    generation: u64,
-    media_token: SecretString,
-    mounts: Arc<MountRegistry>,
-    active_publishes: ActivePublishes,
-    cancel: CancellationToken,
-) {
-    let stream = tokio::select! {
-        _ = cancel.cancelled() => {
-            finish_stream(&entry, &mounts, &active_publishes, generation, None);
-            return;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamProfile {
+    /// 原样复制源视频与音频（不重编码，输出码率与源流一致）。
+    Copy,
+    /// 视频仍直接复制源流，只把不兼容 FLV 的音频（如 G.711）转成 AAC。
+    CopyVideoAacAudio,
+    /// 视频编码本身不兼容 FLV（如 HEVC）时的兜底转码。
+    Transcode,
+}
+
+fn ffmpeg_args(profile: StreamProfile, publish_url: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-f",
+        "mpegts",
+        "-i",
+        "pipe:0",
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    match profile {
+        StreamProfile::Copy => args.extend(["-c", "copy"].map(str::to_owned)),
+        StreamProfile::CopyVideoAacAudio => {
+            args.extend(["-c:v", "copy"].map(str::to_owned));
+            append_aac_audio_args(&mut args);
         }
-        result = Arc::clone(&hub).subscribe() => match result {
-            Ok(stream) => stream,
-            Err(error) => {
-                let message = redact(&error.to_string(), &[&media_token], 500);
-                finish_stream(
-                    &entry,
-                    &mounts,
-                    &active_publishes,
-                    generation,
-                    Some(message),
-                );
-                return;
-            }
-        },
-    };
-
-    if cancel.is_cancelled() {
-        drop(stream);
-        finish_stream(&entry, &mounts, &active_publishes, generation, None);
-        return;
+        StreamProfile::Transcode => {
+            args.extend(
+                [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-tune",
+                    "zerolatency",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-force_key_frames",
+                    "expr:gte(t,n_forced*2)",
+                    "-sc_threshold",
+                    "0",
+                    "-crf",
+                    "28",
+                ]
+                .map(str::to_owned),
+            );
+            append_aac_audio_args(&mut args);
+        }
     }
+    args.extend(["-f", "flv", publish_url].map(str::to_owned));
+    args
+}
 
-    let scale = format!("scale='min(iw,{})':-2", config.max_width);
-    let gop = (config.fps.max(1) * 2).to_string();
-    let keyint = config.fps.max(1).to_string();
-    let bitrate = format!("{}k", config.video_bitrate_kbps);
-    let maxrate = bitrate.clone();
-    let bufsize = format!("{}k", config.video_bitrate_kbps.saturating_mul(2));
-    let audio_sample_rate = AUDIO_SAMPLE_RATE.to_string();
-    let audio_channels = AUDIO_CHANNELS.to_string();
+fn append_aac_audio_args(args: &mut Vec<String>) {
+    args.extend([
+        "-c:a".to_owned(),
+        "aac".to_owned(),
+        "-profile:a".to_owned(),
+        "aac_low".to_owned(),
+        "-b:a".to_owned(),
+        AUDIO_BITRATE.to_owned(),
+        "-ar".to_owned(),
+        AUDIO_SAMPLE_RATE.to_string(),
+        "-ac".to_owned(),
+        AUDIO_CHANNELS.to_string(),
+    ]);
+}
+
+fn published_frames(mounts: &MountRegistry, path: &str) -> u64 {
+    mounts
+        .get_handle(path)
+        .map(|handle| handle.snapshot().stats.accepted_frames)
+        .unwrap_or(0)
+}
+
+/// Runs one FFmpeg attempt; returns `(exited_successfully, error_message)`.
+async fn run_ffmpeg_attempt<S>(
+    profile: StreamProfile,
+    config: &GatewayConfig,
+    publish_url: &str,
+    stream: S,
+    media_token: &SecretString,
+    cancel: &CancellationToken,
+) -> (bool, String)
+where
+    S: futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send + 'static,
+{
     let mut command = Command::new(&config.ffmpeg);
     command
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-f",
-            "mpegts",
-            "-i",
-            "pipe:0",
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-vf",
-            &scale,
-            "-c:v",
-            "libx264",
-            "-preset",
-            &config.preset,
-            "-tune",
-            "zerolatency",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            &gop,
-            "-keyint_min",
-            &keyint,
-            "-sc_threshold",
-            "0",
-            "-b:v",
-            &bitrate,
-            "-maxrate",
-            &maxrate,
-            "-bufsize",
-            &bufsize,
-            "-c:a",
-            "aac",
-            "-profile:a",
-            "aac_low",
-            "-b:a",
-            AUDIO_BITRATE,
-            "-ar",
-            &audio_sample_rate,
-            "-ac",
-            &audio_channels,
-            "-f",
-            "flv",
-            &publish_url,
-        ])
+        .args(ffmpeg_args(profile, publish_url))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -816,33 +815,20 @@ async fn run_stream(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            let message = redact(&format!("无法启动 FFmpeg：{error}"), &[&media_token], 500);
-            drop(stream);
-            finish_stream(
-                &entry,
-                &mounts,
-                &active_publishes,
-                generation,
-                Some(message),
+            return (
+                false,
+                redact(&format!("无法启动 FFmpeg：{error}"), &[media_token], 500),
             );
-            return;
         }
     };
     let stdin = child.stdin.take().expect("piped FFmpeg stdin");
     let stderr = child.stderr.take().expect("piped FFmpeg stderr");
     let stderr_task = tokio::spawn(capture_stderr(stderr));
-    {
-        let mut state = entry
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.phase = StreamPhase::Running;
-        state.last_error = None;
-    }
 
     let feed_cancel = CancellationToken::new();
     let mut feed = tokio::spawn(feed_stream(stream, stdin, feed_cancel.clone()));
     let mut feed_outcome = None;
+    let mut exit_success = false;
     loop {
         tokio::select! {
             _ = cancel.cancelled() => {
@@ -855,13 +841,19 @@ async fn run_stream(
             }
             result = &mut feed => {
                 feed_outcome = Some(result);
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                    Ok(Ok(status)) => exit_success = status.success(),
+                    _ => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    }
+                }
                 break;
             }
             _ = tokio::time::sleep(Duration::from_millis(50)) => {
                 match child.try_wait() {
-                    Ok(Some(_)) => {
+                    Ok(Some(status)) => {
+                        exit_success = status.success();
                         feed_cancel.cancel();
                         feed.abort();
                         let _ = feed.await;
@@ -882,11 +874,7 @@ async fn run_stream(
         }
     }
     let raw_stderr = stderr_task.await.unwrap_or_default();
-    if cancel.is_cancelled() {
-        finish_stream(&entry, &mounts, &active_publishes, generation, None);
-        return;
-    }
-    let detail = redact(&raw_stderr, &[&media_token], 500);
+    let detail = redact(&raw_stderr, &[media_token], 500);
     let feed_error = match feed_outcome {
         Some(Ok(Ok(()))) => Some("上游直播流已结束".to_owned()),
         Some(Ok(Err(message))) => Some(message),
@@ -898,14 +886,109 @@ async fn run_stream(
     } else if let Some(error) = feed_error {
         error
     } else {
-        "FFmpeg 转码进程已退出".to_owned()
+        "FFmpeg 进程已退出".to_owned()
     };
+    (exit_success, message)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_stream(
+    entry: Arc<StreamEntry>,
+    hub: Arc<RelayHub>,
+    config: GatewayConfig,
+    publish_url: String,
+    generation: u64,
+    media_token: SecretString,
+    mounts: Arc<MountRegistry>,
+    active_publishes: ActivePublishes,
+    cancel: CancellationToken,
+) {
+    const PROFILES: [StreamProfile; 3] = [
+        StreamProfile::Copy,
+        StreamProfile::CopyVideoAacAudio,
+        StreamProfile::Transcode,
+    ];
+    let mut last_error: Option<String> = None;
+    for (index, profile) in PROFILES.into_iter().enumerate() {
+        if cancel.is_cancelled() {
+            finish_stream(&entry, &mounts, &active_publishes, generation, None);
+            return;
+        }
+        let stream = tokio::select! {
+            _ = cancel.cancelled() => {
+                finish_stream(&entry, &mounts, &active_publishes, generation, None);
+                return;
+            }
+            result = Arc::clone(&hub).subscribe() => match result {
+                Ok(stream) => stream,
+                Err(error) => {
+                    let message = redact(&error.to_string(), &[&media_token], 500);
+                    finish_stream(
+                        &entry,
+                        &mounts,
+                        &active_publishes,
+                        generation,
+                        Some(message),
+                    );
+                    return;
+                }
+            },
+        };
+        if cancel.is_cancelled() {
+            drop(stream);
+            finish_stream(&entry, &mounts, &active_publishes, generation, None);
+            return;
+        }
+
+        let frames_before = published_frames(&mounts, &entry.path);
+        {
+            let mut state = entry
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.phase = StreamPhase::Running;
+            state.last_error = None;
+        }
+        let (exited_ok, message) = run_ffmpeg_attempt(
+            profile,
+            &config,
+            &publish_url,
+            stream,
+            &media_token,
+            &cancel,
+        )
+        .await;
+        if cancel.is_cancelled() {
+            finish_stream(&entry, &mounts, &active_publishes, generation, None);
+            return;
+        }
+        let produced = published_frames(&mounts, &entry.path) > frames_before;
+        let has_next = index + 1 < PROFILES.len();
+        if !exited_ok && !produced && has_next {
+            tracing::debug!(
+                ?profile,
+                error = %message,
+                "gateway ffmpeg profile failed before publishing; trying fallback"
+            );
+            last_error = Some(message);
+            // Give the internal RTMP server a moment to release the previous publisher.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            continue;
+        }
+        let error = if exited_ok && produced {
+            None
+        } else {
+            Some(message)
+        };
+        finish_stream(&entry, &mounts, &active_publishes, generation, error);
+        return;
+    }
     finish_stream(
         &entry,
         &mounts,
         &active_publishes,
         generation,
-        Some(message),
+        last_error.or_else(|| Some("FFmpeg 进程已退出".to_owned())),
     );
 }
 
@@ -1054,6 +1137,41 @@ mod tests {
         assert_eq!(format_advertise_host("camera.example"), "camera.example");
     }
 
+    #[test]
+    fn copy_profile_streams_source_without_reencoding() {
+        let args = ffmpeg_args(StreamProfile::Copy, "rtmp://internal/cmcamara/demo");
+        let joined = args.join(" ");
+        assert!(
+            joined.contains("-c copy"),
+            "copy profile must use stream copy: {joined}"
+        );
+        assert!(
+            !joined.contains("libx264"),
+            "copy profile must not re-encode: {joined}"
+        );
+        assert!(
+            !joined.contains("aac"),
+            "copy profile by default copies audio too: {joined}"
+        );
+        assert!(joined.ends_with("-f flv rtmp://internal/cmcamara/demo"));
+
+        let fallback = ffmpeg_args(
+            StreamProfile::CopyVideoAacAudio,
+            "rtmp://internal/cmcamara/demo",
+        )
+        .join(" ");
+        assert!(fallback.contains("-c:v copy"));
+        assert!(fallback.contains("-c:a aac"));
+
+        let transcode =
+            ffmpeg_args(StreamProfile::Transcode, "rtmp://internal/cmcamara/demo").join(" ");
+        assert!(transcode.contains("-c:v libx264"));
+        assert!(
+            !transcode.contains("-b:v"),
+            "no fixed target bitrate that inflates low-bitrate sources"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_releases_gateway_ports() {
         if ensure_ffmpeg("ffmpeg").await.is_err() {
@@ -1081,10 +1199,6 @@ mod tests {
             rtsp_port,
             ffmpeg: "ffmpeg".to_owned(),
             max_streams: 1,
-            max_width: 320,
-            fps: 10,
-            video_bitrate_kbps: 300,
-            preset: "ultrafast".to_owned(),
         };
         let gateway = Gateway::start(config, SecretString::new("media-token".to_owned()))
             .await

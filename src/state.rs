@@ -808,6 +808,25 @@ impl AppState {
         Ok(gateway_stopped || hub_stopped)
     }
 
+    pub async fn stream_share_path(
+        &self,
+        account_id: &str,
+        mac_id: &str,
+    ) -> Result<String, ApiError> {
+        validate_identifier("账号 id", account_id)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        validate_identifier("摄像头 id", mac_id)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        self.resolve_camera_exists(account_id, mac_id).await?;
+        let config = self.config().await;
+        Ok(format!(
+            "/stream/{}/{}.ts?token={}",
+            account_id,
+            mac_id,
+            config.auth.media_token.expose()
+        ))
+    }
+
     pub async fn gateway_status(
         &self,
         account_id: &str,

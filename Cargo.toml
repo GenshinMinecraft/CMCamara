@@ -1,6 +1,6 @@
 [package]
 name = "cmcamara"
-version = "0.1.0"
+version = "0.2.1"
 edition = "2024"
 description = "Local Rust relay and management server for YDKJ/CM cameras"
 
@@ -33,3 +33,16 @@ zeroize = { version = "1", features = ["derive"] }
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+
+# Size-optimized single-binary build (`cargo build --profile minimal`), used by
+# the release workflow. Mirrors NodeGet's `minimal` profile.
+[profile.minimal]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+debug-assertions = false
+overflow-checks = false

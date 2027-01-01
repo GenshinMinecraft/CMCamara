@@ -21,16 +21,21 @@ use serde_json::json;
 use std::time::Duration;
 use url::Url;
 
-const INDEX_HTML: &str = include_str!("../static/index.html");
-const APP_JS: &str = include_str!("../static/app.js");
-const STYLES_CSS: &str = include_str!("../static/styles.css");
+mod console {
+    include!(concat!(env!("OUT_DIR"), "/console_assets.rs"));
+}
+
+const PLAYER_HTML: &str = include_str!("../static/player.html");
+const PLAYER_JS: &[u8] = include_bytes!("../static/player.js");
+const PLAYER_CSS: &[u8] = include_bytes!("../static/player.css");
 const MPEGTS_JS: &[u8] = include_bytes!("../static/vendor/mpegts.min.js");
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(index))
-        .route("/app.js", get(app_js))
-        .route("/styles.css", get(styles_css))
+        .route("/", get(console_index))
+        .route("/player", get(player_page))
+        .route("/player.js", get(player_js))
+        .route("/player.css", get(player_css))
         .route("/vendor/mpegts.min.js", get(mpegts_js))
         .route("/favicon.ico", get(favicon))
         .route("/healthz", get(healthz))
@@ -58,6 +63,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/cameras/{account_id}/{mac_id}/status",
             get(camera_status),
+        )
+        .route(
+            "/api/cameras/{account_id}/{mac_id}/stream/share",
+            post(camera_stream_share),
         )
         .route(
             "/api/cameras/{account_id}/{mac_id}/gateway/status",
@@ -92,13 +101,13 @@ pub fn router(state: AppState) -> Router {
             get(stream_handler).head(stream_head_handler),
         )
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .fallback(get(console_asset))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             guard_and_security_headers,
         ))
         .with_state(state)
 }
-
 async fn guard_and_security_headers(
     State(state): State<AppState>,
     request: Request,
@@ -138,7 +147,18 @@ async fn guard_and_security_headers(
         return Err(ApiError::forbidden("拒绝跨源请求"));
     }
 
-    let mut response = next.run(request).await;
+    let path = request.uri().path().to_owned();
+    let is_stream = path.starts_with("/stream/");
+    let is_preflight = is_stream && *request.method() == Method::OPTIONS;
+
+    let mut response = if is_preflight {
+        Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(Body::empty())
+            .map_err(|_| ApiError::internal())?
+    } else {
+        next.run(request).await
+    };
     let headers = response.headers_mut();
     headers
         .entry(header::CACHE_CONTROL)
@@ -147,7 +167,6 @@ async fn guard_and_security_headers(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -156,14 +175,63 @@ async fn guard_and_security_headers(
         header::HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
+
+    if is_stream {
+        // The NSH WebView on the web target sandboxes pages without
+        // `allow-same-origin` (opaque origin `null`). Streams authenticate with
+        // the media token in the query string, so cross-origin reads without
+        // credentials are safe and required for MSE playback inside the iframe.
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("*"),
+        );
+        headers.insert(
+            header::HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("cross-origin"),
+        );
+        return Ok(response);
+    }
+
+    if path == "/player" {
+        // Embedded by the console's WebView from loopback origins only.
+        headers.remove(header::X_FRAME_OPTIONS);
+        headers.insert(
+            header::HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("cross-origin"),
+        );
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self' http://127.0.0.1:* http://localhost:*; script-src 'self' http://127.0.0.1:* http://localhost:*; style-src 'self' http://127.0.0.1:* http://localhost:*; img-src 'self' data: blob:; media-src * blob:; connect-src http://127.0.0.1:* http://localhost:* blob:; worker-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors http://127.0.0.1:* http://localhost:*",
+            ),
+        );
+        return Ok(response);
+    }
+
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("same-origin"),
+        if matches!(
+            path.as_str(),
+            "/player.js" | "/player.css" | "/vendor/mpegts.min.js"
+        ) {
+            HeaderValue::from_static("cross-origin")
+        } else {
+            HeaderValue::from_static("same-origin")
+        },
     );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         ),
     );
     Ok(response)
@@ -197,16 +265,56 @@ fn origin_matches_host(origin: &str, host_header: &str) -> bool {
         && origin.port_or_known_default() == host_url.port_or_known_default()
 }
 
-async fn index() -> Response {
-    asset_response("text/html; charset=utf-8", INDEX_HTML.as_bytes())
+async fn console_index() -> Response {
+    let asset = console::CONSOLE_ASSETS
+        .iter()
+        .find(|asset| asset.path == "index.html")
+        .ok_or_else(|| {
+            ApiError::service_unavailable(
+                "网页控制台尚未打包：请在 frontend/ 运行 nsh package --target web 后将产物复制到 static/console/",
+            )
+        });
+    match asset {
+        Ok(asset) => Response::builder()
+            .header(header::CONTENT_TYPE, asset.content_type)
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(asset.bytes))
+            .unwrap_or_else(|_| ApiError::internal().into_response()),
+        Err(error) => error.into_response(),
+    }
 }
 
-async fn app_js() -> Response {
-    asset_response("text/javascript; charset=utf-8", APP_JS.as_bytes())
+async fn console_asset(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let Some(asset) = console::CONSOLE_ASSETS
+        .iter()
+        .find(|asset| asset.path == path)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // Hashed bundle names are immutable; the manifest is small and current.
+    let cache_control = if path.contains('.') && path != "manifest.webmanifest" {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, asset.content_type)
+        .header(header::CACHE_CONTROL, cache_control)
+        .body(Body::from(asset.bytes))
+        .unwrap_or_else(|_| ApiError::internal().into_response())
 }
 
-async fn styles_css() -> Response {
-    asset_response("text/css; charset=utf-8", STYLES_CSS.as_bytes())
+async fn player_page() -> Response {
+    asset_response("text/html; charset=utf-8", PLAYER_HTML.as_bytes())
+}
+
+async fn player_js() -> Response {
+    asset_response("text/javascript; charset=utf-8", PLAYER_JS)
+}
+
+async fn player_css() -> Response {
+    asset_response("text/css; charset=utf-8", PLAYER_CSS)
 }
 
 async fn mpegts_js() -> Response {
@@ -459,6 +567,16 @@ async fn camera_status(
         "relay": camera.relay,
         "ptzMoving": camera.ptz_moving,
     })))
+}
+
+async fn camera_stream_share(
+    State(state): State<AppState>,
+    Path((account_id, mac_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authenticate_admin(&state, &headers).await?;
+    let ts_url = state.stream_share_path(&account_id, &mac_id).await?;
+    Ok(Json(json!({ "tsUrl": ts_url })))
 }
 
 async fn camera_gateway_status(
