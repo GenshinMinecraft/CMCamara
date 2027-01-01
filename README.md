@@ -2,6 +2,8 @@
 
 **CMCamara** 用于 移动爱家 / 和家亲 监控摄像头视频流逆向
 
+**务必参阅博客: <https://genmin.icu/p/cmcamara>**
+
 ## 核心特性
 
 - **易于管理**：具备管理、监看网页，提供 API、RTMP / RTSP / TS 原始流，易于与其他服务结合 (HA 等)
@@ -21,20 +23,11 @@
 ```sh
 docker run -d --name cmcamara \
   -p 9092:9092 -p 1935:1935 -p 8554:8554 \
-  -v cmcamara-config:/config \
+  -v ./path/to/cmcamara-config:/config \
   genshinminecraft/cmcamara
 ```
 
 首次启动且 `/config/config.toml` 不存在时，会自动生成随机登录密码与 Token 并打印到容器日志（`docker logs cmcamara`），监听地址自动调整为 `0.0.0.0`。控制台地址：`http://<主机>:9092/`。挂载已有配置文件时，需自行设置 `server.bind = "0.0.0.0:9092"`、`server.allow_remote = true`（以及需要网关时的 `gateway.bind = "0.0.0.0"`）。
-
-## 网页控制台
-
-控制台是 NSH（Native Shell）TSX 应用，源码在 [`frontend/`](./frontend)，产物以 WebAssembly 版本打包后由本服务从根路径直接提供（`build.rs` 内嵌 `static/console/`）。播放器页面位于 `/player`，由服务端提供、内嵌 mpegts.js，通过 WebView 与控制台双向通信。修改前端后执行：
-
-```sh
-cd frontend && bash sync-dist.sh && cd ..
-cargo build --release
-```
 
 ## 播放地址
 
@@ -54,3 +47,7 @@ http://[HOST]:[PORT]/stream/<account_id>/<mac_id>.ts?token=<media_token>
 rtmp://[HOST]:[PORT]/cmcamara/<opaque-slug>?token=<media_token>
 rtsp://[HOST]:[PORT]/cmcamara/<opaque-slug>?token=<media_token>
 ```
+
+## API
+
+参见 [`api.md`](https://github.com/GenshinMinecraft/CMCamara/blob/main/api.md)
