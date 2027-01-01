@@ -1,0 +1,15 @@
+.git
+.github
+.idea
+.workbuddy
+target
+frontend
+static
+tests
+docs
+*.md
+*.miora
+config*.toml
+*.log
+*.tmp
+.env

@@ -1,0 +1,84 @@
+name: docker
+
+# 可复用的 Docker 镜像发布流程（简化自 NodeGet）：
+# 下载 release 构建产出的 Linux 二进制，构建 amd64 / arm64 镜像并推送到 Docker Hub。
+# 由 release.yml 调用，调用方需要传 `secrets: inherit`（DOCKERHUB_USERNAME / DOCKERHUB_TOKEN）。
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "镜像版本标签，如 v0.2.1"
+        required: true
+        type: string
+      latest:
+        description: "是否同时更新 latest 标签（仅正式版应为 true）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  publish-docker:
+    name: Publish Docker image
+    runs-on: ubuntu-latest
+    env:
+      REGISTRY: docker.io
+      IMAGE_NAME: genshinminecraft/cmcamara
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Check Docker Hub credentials
+        shell: bash
+        run: |
+          test -n "${DOCKERHUB_USERNAME}"
+          test -n "${DOCKERHUB_TOKEN}"
+      - name: Download Linux binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: cmcamara-linux-*
+          path: downloads
+          merge-multiple: true
+      - name: Prepare bin directory
+        shell: bash
+        run: |
+          mkdir -p bin /tmp/amd64 /tmp/arm64
+          tar -xzf downloads/cmcamara-linux-amd64.tar.gz -C /tmp/amd64
+          tar -xzf downloads/cmcamara-linux-arm64.tar.gz -C /tmp/arm64
+          cp /tmp/amd64/cmcamara bin/cmcamara-amd64
+          cp /tmp/arm64/cmcamara bin/cmcamara-arm64
+          chmod 0755 bin/cmcamara-amd64 bin/cmcamara-arm64
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable=${{ inputs.latest }}
+            type=raw,value=${{ inputs.tag }}
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

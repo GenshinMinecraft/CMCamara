@@ -8,3 +8,5 @@
 
 .workbuddy/
 *.miora
+
+/bin/
